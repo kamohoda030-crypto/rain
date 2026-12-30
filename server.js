@@ -7,13 +7,19 @@ const app = express();
 app.use(express.json({ limit: "1mb" }));
 
 const API_KEY = process.env.API_KEY || process.env.NOTIF_KEY || "";
-const DB_URL = process.env.FIREBASE_DATABASE_URL || "";
+const DB_URL = (process.env.FIREBASE_DATABASE_URL || "").trim();
 
 // تهيئة Firebase Admin لإرسال إشعارات FCM في /send-call
 let fcmReady = false;
+let fcmError = "";
+
 try {
-  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-    const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (rawJson) {
+    const serviceAccount = JSON.parse(rawJson);
+    if (serviceAccount.private_key && typeof serviceAccount.private_key === "string") {
+      serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, "\n");
+    }
     const cfg = { credential: admin.credential.cert(serviceAccount) };
     if (DB_URL) cfg.databaseURL = DB_URL;
     admin.initializeApp(cfg);
@@ -23,13 +29,21 @@ try {
     if (DB_URL) cfg.databaseURL = DB_URL;
     admin.initializeApp(cfg);
     fcmReady = true;
+  } else {
+    fcmError = "FIREBASE_SERVICE_ACCOUNT_JSON is empty or missing";
   }
 } catch (err) {
-  console.error("Firebase Admin init error:", err.message);
+  fcmError = err && err.message ? err.message : String(err);
+  console.error("Firebase Admin init error:", err && err.stack ? err.stack : err);
 }
 
 app.get("/", (req, res) => {
-  res.status(200).json({ ok: true, service: "albarka-voice-call-server", fcmReady });
+  res.status(200).json({
+    ok: true,
+    service: "albarka-voice-call-server",
+    fcmReady,
+    fcmError: fcmReady ? undefined : fcmError,
+  });
 });
 
 app.post("/send-call", async (req, res) => {
@@ -53,7 +67,7 @@ app.post("/send-call", async (req, res) => {
     }
 
     if (!fcmReady) {
-      return res.status(503).json({ error: "fcm_not_configured" });
+      return res.status(503).json({ error: "fcm_not_configured", details: fcmError });
     }
 
     if (!token && DB_URL) {
